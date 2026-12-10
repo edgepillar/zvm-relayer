@@ -361,6 +361,7 @@ func New(cfg Config) *Relayer {
 type headCache struct {
 	mu       sync.Mutex
 	header   *types.Header
+	hash     common.Hash
 	accounts map[common.Address]*account
 	fetched  time.Time
 }
@@ -389,10 +390,10 @@ func (r *Relayer) headFor(ctx context.Context, from common.Address) (*types.Head
 	}
 	c := &r.head
 
-	// A momentum is 10 s, so a head older than a second is worth re-reading;
-	// one younger than that cannot have been superseded more than once.
+	// Keep a short observation window so concurrent admissions can reuse the
+	// same head. A later observation may replace it at any height.
 	c.mu.Lock()
-	header, fetched := c.header, c.fetched
+	header, hash, fetched := c.header, c.hash, c.fetched
 	var acct *account
 	if header != nil && time.Since(fetched) <= time.Second {
 		acct = c.accounts[from]
@@ -407,26 +408,29 @@ func (r *Relayer) headFor(ctx context.Context, from common.Address) (*types.Head
 		if err != nil {
 			return nil, nil, fmt.Errorf("reading the ZVM head: %w", err)
 		}
+		if h == nil || h.Number == nil || !h.Number.IsUint64() || h.BaseFee == nil {
+			return nil, nil, errors.New("ZVM head is incomplete")
+		}
+		newHash := h.Hash()
 		c.mu.Lock()
-		if c.header == nil || h.Number.Cmp(c.header.Number) != 0 {
-			c.accounts = map[common.Address]*account{}
+		if c.header == header && c.fetched == fetched {
+			if c.header == nil || c.hash != newHash {
+				c.accounts = map[common.Address]*account{}
+			}
+			c.header, c.hash, c.fetched = h, newHash, time.Now()
 		}
-		if c.header == nil || h.Number.Cmp(c.header.Number) >= 0 {
-			c.header, c.fetched = h, time.Now()
-		}
-		header, acct = c.header, c.accounts[from]
+		header, hash, acct = c.header, c.hash, c.accounts[from]
 		c.mu.Unlock()
 		if acct != nil {
 			return header, acct, nil
 		}
 	}
 
-	// Read at the header this answer is for, so a head that moves underneath
-	// cannot pair one block's balance with another's base fee. Both reads go
-	// in one round trip: this is the path every new sender takes.
-	var bal hexutil.Big
-	var nonce hexutil.Uint64
-	at := hexutil.EncodeBig(header.Number)
+	// Balance, nonce and base fee refer to the same canonical block hash.
+	// Both account reads go in one round trip for a new sender.
+	var bal *hexutil.Big
+	var nonce *hexutil.Uint64
+	at := rpc.BlockNumberOrHashWithHash(hash, true)
 	elems := []rpc.BatchElem{
 		{Method: "eth_getBalance", Args: []any{from, at}, Result: &bal},
 		{Method: "eth_getTransactionCount", Args: []any{from, at}, Result: &nonce},
@@ -439,12 +443,21 @@ func (r *Relayer) headFor(ctx context.Context, from common.Address) (*types.Head
 			return nil, nil, e.Error
 		}
 	}
-	acct = &account{balance: (*big.Int)(&bal), nonce: uint64(nonce)}
+	if bal == nil || nonce == nil {
+		return nil, nil, errors.New("ZVM account observation is incomplete")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	acct = &account{balance: (*big.Int)(bal), nonce: uint64(*nonce)}
 	c.mu.Lock()
-	if c.header != nil && c.header.Number.Cmp(header.Number) == 0 && (c.accounts[from] != nil || len(c.accounts) < limits.MaxSenders) {
+	defer c.mu.Unlock()
+	if c.hash != hash {
+		return nil, nil, errors.New("ZVM head changed during the account read")
+	}
+	if c.accounts[from] != nil || len(c.accounts) < limits.MaxSenders {
 		c.accounts[from] = acct
 	}
-	c.mu.Unlock()
 	return header, acct, nil
 }
 

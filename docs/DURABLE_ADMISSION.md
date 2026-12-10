@@ -8,6 +8,12 @@ a private directory; an existing directory must carry the exact version/domain
 owner record and database. Unknown, linked, publicly accessible, incomplete or
 corrupt store state is refused. There is no implicit adoption, repair or pruning.
 
+Both admission modes read the sender balance and nonce at the canonical hash
+of the header that supplied the base fee. The execution backend must support
+the [EIP-1898 block reference](https://eips.ethereum.org/EIPS/eip-1898) for
+both reads. An unavailable account observation or a replaced cached header
+refuses the admission until a consistent state is available.
+
 In this mode, a successful new or replacement acknowledgement follows a
 synchronous atomic local database batch. The exact signed bytes are retained.
 Replacement, requeue, inclusion, nonce-used and TTL decisions update their local
