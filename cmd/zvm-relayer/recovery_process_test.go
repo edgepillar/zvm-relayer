@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -408,6 +409,29 @@ func TestRecoveryCLIProcesses(t *testing.T) {
 	if !filepath.IsAbs(binary) {
 		t.Fatal("production CLI binary must be explicit")
 	}
+	t.Run("occupied_listener_refuses_before_admission", func(t *testing.T) {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = listener.Close() })
+		f := newRecoveryProcessFixture(t, "pending")
+		store := filepath.Join(t.TempDir(), "admissions")
+		p := f.start(binary, "65536", "-listen", listener.Addr().String(), "-admission-store", store)
+		if p.wait(t) == nil {
+			t.Fatal("occupied listener reported success")
+		}
+		p.output.mu.Lock()
+		diagnostic := p.output.buffer.String()
+		p.output.mu.Unlock()
+		if !strings.Contains(diagnostic, "listen on Relayer RPC") || f.frontiers.Load() != 0 || f.writes.Load() != 0 {
+			t.Fatal("listener conflict did not stop startup before admission recovery")
+		}
+		if _, err := os.Stat(store); !os.IsNotExist(err) {
+			t.Fatal("listener conflict created an admission store")
+		}
+		t.Log("Occupied listener exited nonzero before recovering or creating an admission store.")
+	})
 	t.Run("incomplete_history_blocks_readiness", func(t *testing.T) {
 		f := newRecoveryProcessFixture(t, "incomplete")
 		p := f.start(binary, "65536")

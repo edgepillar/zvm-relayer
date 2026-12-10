@@ -70,7 +70,11 @@ func TestNonRootRelayerContainer(t *testing.T) {
 	}
 
 	previousStart := relayerDocker(t, "inspect", "--format", "{{.State.StartedAt}}", container)
-	relayerDocker(t, "restart", "--time", "10", container)
+	relayerDocker(t, "stop", "--time", "10", container)
+	if state := relayerDocker(t, "inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", container); state != "exited 0" {
+		t.Fatalf("SIGTERM did not finish the service cleanly: %s", state)
+	}
+	relayerDocker(t, "start", container)
 	if start := relayerDocker(t, "inspect", "--format", "{{.State.StartedAt}}", container); start == previousStart {
 		t.Fatal("container start time did not change")
 	}
@@ -88,7 +92,7 @@ func TestNonRootRelayerContainer(t *testing.T) {
 	if attempts != 1 || verified != 1 || quotes != 1 || f.base.writes.Load() != 0 {
 		t.Fatal("operator container did not preserve one signed publication")
 	}
-	t.Logf("Verified UID/GID 10001, read-only root, one plasma quote and one signed publication. Reopened %d record and %d raw bytes.", before.RetainedRecords, before.RetainedRawBytes)
+	t.Logf("Verified UID/GID 10001, read-only root, one plasma quote and one signed publication. SIGTERM exited zero; reopened %d record and %d raw bytes.", before.RetainedRecords, before.RetainedRawBytes)
 }
 
 func relayerDocker(t *testing.T, args ...string) string {

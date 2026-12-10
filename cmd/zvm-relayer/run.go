@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/big"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -88,7 +89,9 @@ func runRelayer(args []string) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := signalContext()
+	signalCtx, stopSignals := signalContext()
+	defer stopSignals()
+	ctx, cancel := context.WithCancel(signalCtx)
 	defer cancel()
 	eth, err := waitFor(ctx, "ZVM rpc", func() (*ethclient.Client, error) {
 		c, err := ethrpc.Dial(ctx, *ethURL)
@@ -123,6 +126,11 @@ func runRelayer(args []string) error {
 			rc.MinTip = new(big.Int).SetUint64(*minTip)
 		}
 	}
+	listener, err := net.Listen("tcp", *listen)
+	if err != nil {
+		return fmt.Errorf("listen on Relayer RPC: %w", err)
+	}
+	defer listener.Close()
 	if admission.Directory != "" {
 		rc.AdmissionStore, err = relayer.OpenAdmissionStore(admission.Directory, rc, admissionLimits)
 		if err != nil {
@@ -180,20 +188,35 @@ func runRelayer(args []string) error {
 		})
 	}))
 	srv := &http.Server{Addr: *listen, Handler: relayHTTPBudget(mux, limits.MaxConcurrent, *requestTimeout), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: time.Minute, WriteTimeout: time.Minute, IdleTimeout: 2 * time.Minute}
+	shutdownDone := make(chan error, 1)
 	go func() {
 		<-ctx.Done()
 		shutdown, c := context.WithTimeout(context.Background(), 5*time.Second)
 		defer c()
-		srv.Shutdown(shutdown)
-	}()
-	go func() {
-		slog.Info("relayer listening", "addr", *listen, "accounts", len(accts))
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			slog.Error("relayer http", "err", err)
-			cancel()
+		err := srv.Shutdown(shutdown)
+		if err != nil {
+			_ = srv.Close()
+			err = fmt.Errorf("shut down Relayer RPC: %w", err)
 		}
+		shutdownDone <- err
 	}()
-	return r.Run(ctx)
+	serverDone := make(chan error, 1)
+	go func() {
+		slog.Info("relayer listening", "addr", listener.Addr().String(), "accounts", len(accts))
+		serverDone <- srv.Serve(listener)
+		cancel()
+	}()
+	runErr := r.Run(ctx)
+	cancel()
+	serverErr := <-serverDone
+	shutdownErr := <-shutdownDone
+	if serverErr != nil && !errors.Is(serverErr, http.ErrServerClosed) {
+		return errors.Join(fmt.Errorf("serve Relayer RPC: %w", serverErr), runErr, shutdownErr)
+	}
+	if signalCtx.Err() != nil && errors.Is(runErr, context.Canceled) {
+		runErr = nil
+	}
+	return errors.Join(runErr, shutdownErr)
 }
 
 func relayAdmissionError(err error) *rpcError {
