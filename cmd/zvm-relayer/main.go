@@ -24,8 +24,7 @@ func register(name, summary string, run func(args []string) error) {
 	commands[name] = command{summary: summary, run: run}
 }
 
-// defaultCommand runs when no subcommand is named, so that the container
-// entrypoint is just `zvm-relayer -l1 ... -eth ...`.
+// defaultCommand lets the container entrypoint pass relayer flags directly.
 const defaultCommand = "relayer"
 
 func main() {

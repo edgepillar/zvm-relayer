@@ -21,7 +21,7 @@ go test ./...
 
 zvm-relayer -l1 http://127.0.0.1:45997 \
             -eth http://127.0.0.1:8545 \
-            -config l2/rollup.json -listen :8547
+            -config l2/rollup.json -listen :8547 -devnet-signers
 ```
 
 | | |
