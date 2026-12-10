@@ -55,11 +55,12 @@ jobs:
           test -z "$(git status --porcelain)"
           test -z "$(git -C zvm-core status --porcelain)"
           printf '%s\n' "GIT_CONFIG_COUNT=$GIT_CONFIG_COUNT" "GIT_CONFIG_KEY_0=$GIT_CONFIG_KEY_0" "GIT_CONFIG_VALUE_0=$GIT_CONFIG_VALUE_0" "GIT_CONFIG_KEY_1=$GIT_CONFIG_KEY_1" "GIT_CONFIG_VALUE_1=$GIT_CONFIG_VALUE_1" >> "$GITHUB_ENV"
-      - name: Verify the pinned Go toolchain and original Core source
+      - name: Verify the pinned Go toolchain and Core source
         run: |
           go version
           test "$(go version)" = "go version go1.25.0 linux/amd64"
-          test "$(git -C zvm-core rev-parse HEAD)" = 29e6d9b30be94de3772c850c7a1e9811585a8833
+          test "$(git -C zvm-core rev-parse HEAD)" = "$(git rev-parse HEAD:zvm-core)"
+          git -C zvm-core rev-parse HEAD
       - name: Build the actual production relayer with race instrumentation once
         run: go build -race -o "$RUNNER_TEMP/zvm-relayer-recovery" ./cmd/zvm-relayer
       - name: Verify the embedded production source revision
@@ -76,27 +77,64 @@ jobs:
 
   node-routing:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+    env:
+      EXPECTED_NODE: "66263a62256982a3f20f8c87640b10b506c9d60e"
+      EXPECTED_CORE: "9625a0f208fa835c30a21a125b13988768d4eb6e"
+      GOFLAGS: -mod=readonly
+      GOWORK: "off"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          path: .ci/relayer
+          submodules: true
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           repository: edgepillar/zvm-node
-          ref: 8449449e8176b267824af8421e703fd96878f1d3
+          ref: ${{ env.EXPECTED_NODE }}
           path: .ci/node
           submodules: true
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: .ci/node/go.mod
-      - name: Verify exact Node and Core sources
+          cache-dependency-path: |
+            .ci/node/go.sum
+            .ci/relayer/go.sum
+      - name: Verify exact Node and shared Core sources
         run: |
-          test "$(git -C .ci/node rev-parse HEAD)" = 8449449e8176b267824af8421e703fd96878f1d3
-          test "$(git -C .ci/node/zvm-core rev-parse HEAD)" = 347e1e8ecc3e626939fc40ea233f3b080255981b
+          test "$(git -C .ci/relayer rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C .ci/node rev-parse HEAD)" = "$EXPECTED_NODE"
+          test "$(git -C .ci/node rev-parse HEAD:zvm-core)" = "$EXPECTED_CORE"
+          test "$(git -C .ci/relayer rev-parse HEAD:zvm-core)" = "$EXPECTED_CORE"
+          test "$(git -C .ci/node/zvm-core rev-parse HEAD)" = "$EXPECTED_CORE"
+          test "$(git -C .ci/relayer/zvm-core rev-parse HEAD)" = "$EXPECTED_CORE"
       - name: Install the declared CI-only consumer test overlay
-        run: cp integration/node_nonce_test.go.txt .ci/node/api/r03_nonce_consumer_test.go
-      - name: Qualify pinned production Node nonce routing
+        run: cp .ci/relayer/integration/node_nonce_test.go.txt .ci/node/api/r03_nonce_consumer_test.go
+      - name: Compile the Node consumer with race instrumentation
         working-directory: .ci/node
-        run: go test -race -json -count=1 -timeout=3m -run '^TestHistoricalNonceRouting$' ./api
+        run: go test -c -race -o "$RUNNER_TEMP/zvm-node-nonce-routing.test" ./api
+      - name: Build and verify the production Relayer
+        working-directory: .ci/relayer
+        run: |
+          go build -race -o "$RUNNER_TEMP/zvm-relayer-nonce-routing" ./cmd/zvm-relayer
+          metadata="$(go version -m "$RUNNER_TEMP/zvm-relayer-nonce-routing")"
+          printf '%s\n' "$metadata" | grep -F "vcs.revision=$GITHUB_SHA"
+          printf '%s\n' "$metadata" | grep -F 'vcs.modified=false'
+      - name: Verify Node requests across an actual Relayer restart
+        working-directory: .ci/relayer
+        env:
+          ZVM_RELAYER_RECOVERY_BINARY: ${{ runner.temp }}/zvm-relayer-nonce-routing
+          ZVM_R03_NODE_ROUTING_BINARY: ${{ runner.temp }}/zvm-node-nonce-routing.test
+        run: |
+          set -o pipefail
+          test -x "$ZVM_RELAYER_RECOVERY_BINARY"
+          test -x "$ZVM_R03_NODE_ROUTING_BINARY"
+          go test -race -json -count=1 -timeout=3m -run '^TestDurableAdmissionCLIProcesses$/^nonce_queries_use_distinct_state_across_recovery$' ./cmd/zvm-relayer |
+            tee "$RUNNER_TEMP/node-relayer-routing.jsonl"
+          jq -es '
+            "TestDurableAdmissionCLIProcesses/nonce_queries_use_distinct_state_across_recovery" as $test |
+            ([.[] | select(.Test == $test and .Action == "pass")] | length == 1) and
+            ([.[] | select(.Test == $test and .Action == "output" and ((.Output // "") | contains("Node preserved historical selectors")))] | length == 2)
+          ' "$RUNNER_TEMP/node-relayer-routing.jsonl"

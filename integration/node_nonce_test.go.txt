@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -66,4 +68,85 @@ func TestHistoricalNonceRouting(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestRecoveredRelayerNonceRouting(t *testing.T) {
+	relay := os.Getenv("ZVM_R03_TEST_RELAYER_URL")
+	if relay == "" {
+		t.Skip("requires the owned Relayer recovery process")
+	}
+	endpoint, err := url.Parse(relay)
+	if err != nil || endpoint.Scheme != "http" || endpoint.Hostname() != "127.0.0.1" ||
+		endpoint.Port() == "" || endpoint.User != nil || endpoint.Path != "" || endpoint.RawQuery != "" || endpoint.Fragment != "" {
+		t.Fatal("expected an explicit loopback Relayer endpoint")
+	}
+	account := os.Getenv("ZVM_R03_TEST_ACCOUNT")
+	if len(account) != 42 || !strings.HasPrefix(account, "0x") {
+		t.Fatal("missing the recovered fixture account")
+	}
+
+	type request struct {
+		Version string            `json:"jsonrpc"`
+		ID      int               `json:"id"`
+		Method  string            `json:"method"`
+		Params  []json.RawMessage `json:"params"`
+	}
+	type response struct {
+		Version string `json:"jsonrpc"`
+		ID      int    `json:"id"`
+		Result  string `json:"result"`
+	}
+	selector := []string{`"pending"`, `"0x2"`, `{"blockHash":"0x` + strings.Repeat("01", 32) + `","requireCanonical":true}`}
+	address, err := json.Marshal(account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := make([]request, 0, len(selector))
+	for i, ref := range selector {
+		requests = append(requests, request{"2.0", i + 1, "eth_getTransactionCount", []json.RawMessage{address, json.RawMessage(ref)}})
+	}
+	var historical atomic.Int32
+	execution := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var received []request
+		if json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&received) != nil || len(received) != 2 {
+			t.Error("execution client did not receive only the two historical requests")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		results := []response{{"2.0", 2, "0x0"}, {"2.0", 3, "0x7"}}
+		for i, call := range received {
+			expected := requests[i+1]
+			if call.Version != expected.Version || call.ID != expected.ID || call.Method != expected.Method ||
+				len(call.Params) != 2 || !bytes.Equal(call.Params[0], expected.Params[0]) ||
+				!bytes.Equal(call.Params[1], expected.Params[1]) {
+				t.Error("a historical request did not retain its address, selector and ID")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			historical.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(results); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer execution.Close()
+	s := &Server{cfg: Config{Relayer: relay, EthURL: execution.URL}}
+	body, err := json.Marshal(requests)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := s.ethRPC(s.proxy(execution.URL, ""))
+	out := httptest.NewRecorder()
+	handler.ServeHTTP(out, httptest.NewRequest(http.MethodPost, "/rpc", bytes.NewReader(body)))
+	var got []response
+	want := []response{{"2.0", 1, "0x2"}, {"2.0", 2, "0x0"}, {"2.0", 3, "0x7"}}
+	if out.Code != http.StatusOK || json.Unmarshal(out.Body.Bytes(), &got) != nil || len(got) != len(want) || historical.Load() != 2 {
+		t.Fatalf("mixed batch did not retain historical routing and the recovered pending result: %d %s", out.Code, out.Body)
+	}
+	for i, result := range got {
+		if result != want[i] {
+			t.Fatalf("unexpected nonce result for request %d: %+v", i+1, result)
+		}
+	}
 }

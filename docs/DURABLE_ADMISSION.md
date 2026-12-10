@@ -73,3 +73,10 @@ retention budgets or copies. Confirmation metadata still describes a recovered
 batch for tracking; it cannot discard an unused nonce at startup. Historical
 sender, full-source/RPC/response/decode/time limits remain explicit, and no
 persisted settled checkpoint or independent NoM finality proof is introduced.
+
+The Node routing job builds the declared Node and Relayer from sources pinned
+to the same Core commit. Its loopback fixture checks a mixed nonce batch
+through the production Node handler before and after a Relayer process
+restart. The numbered and canonical-hash requests retain their selectors at
+the execution backend. The pending request uses the recovered Relayer state.
+The fixture also checks the retained signed bytes and zero write RPCs.

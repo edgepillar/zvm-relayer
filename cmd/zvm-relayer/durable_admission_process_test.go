@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -18,6 +20,29 @@ import (
 	"github.com/syndtr/goleveldb/leveldb"
 	"github.com/syndtr/goleveldb/leveldb/opt"
 )
+
+func requireRecoveredNonceThroughNode(t *testing.T, binary, endpoint string, sender common.Address) {
+	t.Helper()
+	if !filepath.IsAbs(binary) {
+		t.Fatal("Node consumer test binary must be explicit")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, binary, "-test.v", "-test.run=^(TestHistoricalNonceRouting|TestRecoveredRelayerNonceRouting)$")
+	command.Env = []string{
+		"LANG=C", "TZ=UTC", "GORACE=halt_on_error=1",
+		"ZVM_R03_TEST_RELAYER_URL=" + endpoint, "ZVM_R03_TEST_ACCOUNT=" + sender.Hex(),
+	}
+	output := &recoveryCappedOutput{}
+	command.Stdout, command.Stderr = output, output
+	err := command.Run()
+	if err != nil || output.exceeded ||
+		!bytes.Contains(output.buffer.Bytes(), []byte("--- PASS: TestHistoricalNonceRouting (")) ||
+		!bytes.Contains(output.buffer.Bytes(), []byte("--- PASS: TestRecoveredRelayerNonceRouting (")) {
+		t.Fatalf("Node nonce consumer did not qualify: %v\n%s", err, &output.buffer)
+	}
+	t.Log("Node preserved historical selectors and returned the actual relayer's recovered pending nonce.")
+}
 
 // Inspect the independently specified version-one binary record after joining
 // the production process. This oracle reads the actual retained signed bytes.
@@ -153,6 +178,9 @@ func TestDurableAdmissionCLIProcesses(t *testing.T) {
 			recoveryProcessNonce(t, p, sender, "0x2", "0x0")
 			recoveryProcessNonce(t, p, sender, "latest", "0x1")
 			recoveryProcessNonce(t, p, sender, "pending", "0x2")
+			if node := os.Getenv("ZVM_R03_NODE_ROUTING_BINARY"); node != "" {
+				requireRecoveredNonceThroughNode(t, node, p.url, sender)
+			}
 			p.kill(t)
 			durableCLIStoredWire(t, directory, f.hash, f.raw, 2)
 		}
