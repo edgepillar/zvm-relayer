@@ -31,8 +31,11 @@ zvm-relayer -l1 http://127.0.0.1:45997 \
 
 ## The knobs that matter
 
-- `-accounts` / `-first-index` — how many NoM accounts it posts from. Each
-  account block is serial per account, so this is the concurrency.
+- `-signer-file` — the operator's mounted file, with one 32-byte Ed25519 seed
+  in hexadecimal per line. The file defines the posting roster. Restrict its
+  permissions to the service user and provision each account with plasma.
+- `-devnet-signers` — explicit selection of the public fixture roster for
+  local testing. `-accounts` and `-first-index` apply to this mode.
 - `-max-wait` — the longest a transaction waits for its batch to fill. Lower is
   faster and costs more plasma per transaction.
 - `-max-inflight` — unconfirmed blocks allowed per account. A NoM account whose

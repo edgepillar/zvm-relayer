@@ -34,8 +34,10 @@ func runRelayer(args []string) error {
 	l1URL := fs.String("l1", "http://l1-rpc:35997", "NoM node JSON-RPC")
 	ethURL := fs.String("eth", "http://op-geth:8545", "ZVM JSON-RPC (op-geth), for state checks")
 	listen := fs.String("listen", ":8547", "JSON-RPC listen address (op-geth's --rollup.sequencerhttp points here)")
-	accounts := fs.Uint("accounts", devnet.NumRelayers, "NoM accounts to post from")
-	first := fs.Uint("first-index", devnet.RelayerBase, "dev mnemonic index of the first relayer account")
+	signerFile := fs.String("signer-file", "", "private file containing the relayer's NoM signing seeds")
+	devnetSigners := fs.Bool("devnet-signers", false, "use the public fixture accounts for a local devnet")
+	accounts := fs.Uint("accounts", devnet.NumRelayers, "number of fixture accounts when using -devnet-signers")
+	first := fs.Uint("first-index", devnet.RelayerBase, "index of the first fixture account when using -devnet-signers")
 	maxWait := fs.Duration("max-wait", time.Second, "longest a transaction waits for its batch to fill")
 	maxInFlight := fs.Int("max-inflight", 8, "unconfirmed blocks allowed per account")
 	queueTTL := fs.Duration("queue-ttl", 5*time.Minute, "how long a transaction may wait for a gap in front of it before it is discarded")
@@ -47,6 +49,12 @@ func runRelayer(args []string) error {
 	minTip := fs.Uint64("min-tip", relayer.DefaultMinTipWei, "smallest priority fee this relayer will carry, wei per gas (0: carry anything)")
 	fs.Parse(args)
 
+	keys, err := (signerOptions{
+		file: *signerFile, devnet: *devnetSigners, count: *accounts, first: *first,
+	}).load(fs)
+	if err != nil {
+		return err
+	}
 	cfg, err := rollup.Load(*configPath)
 	if err != nil {
 		return err
@@ -65,11 +73,10 @@ func runRelayer(args []string) error {
 		return err
 	}
 	l1 := znn.NewClient(*l1URL)
-	var accts []*znn.Account
-	for i := uint(0); i < *accounts; i++ {
-		a := znn.NewAccount(devnet.Key(uint32(*first+i)), l1, cfg.L1ChainID)
-		a.AssumeFused = true
-		accts = append(accts, a)
+	accts := make([]*znn.Account, len(keys))
+	for i, key := range keys {
+		accts[i] = znn.NewAccount(key, l1, cfg.L1ChainID)
+		accts[i].AssumeFused = *devnetSigners
 	}
 	rc := relayer.Config{
 		Rollup: cfg, L1: l1, Eth: eth, Accounts: accts,

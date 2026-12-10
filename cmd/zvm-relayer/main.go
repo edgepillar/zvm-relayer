@@ -2,9 +2,8 @@
 // JSON-RPC, packs them into batches and posts each batch to NoM as an account
 // block, from a rotating set of relayer accounts.
 //
-// run.go is a verbatim copy of cmd/zvm/relayer.go in the zvm deployment repo,
-// which is still the source of truth. The register/dispatch harness below is
-// the same one cmd/zvm uses, so that file can be re-copied without edits.
+// The command shares service helpers with cmd/zvm. This standalone relayer
+// selects its signing accounts explicitly before connecting to either node.
 package main
 
 import (

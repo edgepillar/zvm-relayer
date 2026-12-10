@@ -16,7 +16,7 @@ docker build -t zvm-relayer .
 
 zvm-relayer -l1 http://127.0.0.1:45997 \
             -eth http://127.0.0.1:8545 \
-            -config l2/rollup.json -listen :8547
+            -config l2/rollup.json -listen :8547 -devnet-signers
 ```
 
 | | |
@@ -24,7 +24,15 @@ zvm-relayer -l1 http://127.0.0.1:45997 \
 | `POST /` | `eth_sendRawTransaction` and the calls a wallet needs around it |
 | `GET /status` | accounts, plasma, batches in flight |
 
-`-accounts` sets the concurrency, `-max-wait` trades latency for plasma, and
+`-devnet-signers` selects the public fixture accounts for an isolated local
+devnet. For an operator deployment, use `-signer-file` with a file provisioned
+by your secret manager. Put one 32-byte Ed25519 seed in hexadecimal on each
+line, in the order the relayer should use the accounts. Mount the file
+read-only and set its permissions to owner read only, such as mode `0400`.
+Each account needs sufficient plasma on the target network.
+
+`-accounts` and `-first-index` select the local fixture roster. The file
+defines the operator roster. `-max-wait` trades latency for plasma, and
 `-max-inflight` bounds how much a congested momentum can wedge an account. No
 node is built in: pass `-l1` and `-eth`.
 
