@@ -176,7 +176,7 @@ func TestEmptyAndOversizedRPCBatchesDoNoWork(t *testing.T) {
 }
 
 func TestInvalidRelayBudgetsFailBeforeLoadingConfiguration(t *testing.T) {
-	for _, args := range [][]string{{"-max-transactions=-1"}, {"-max-admission=257"}, {"-admission-timeout=-1s"}, {"-admission-timeout=61s"}, {"-accounts=0"}, {"-accounts=129"}, {"-request-timeout=0"}, {"-request-timeout=61s"}} {
+	for _, args := range [][]string{{"-max-transactions=-1"}, {"-max-admission=257"}, {"-admission-timeout=-1s"}, {"-admission-timeout=61s"}, {"-devnet-signers", "-accounts=0"}, {"-devnet-signers", "-accounts=129"}, {"-request-timeout=0"}, {"-request-timeout=61s"}} {
 		if err := runRelayer(append(args, "-config=fixture-must-not-be-opened.invalid")); err == nil || strings.Contains(err.Error(), "fixture-must-not-be-opened") {
 			t.Fatalf("invalid budgets reached configuration/network setup: %v", err)
 		}

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/ed25519"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"math/big"
@@ -16,7 +17,6 @@ import (
 	"time"
 
 	"github.com/Zenoglyphs-VM/zvm-core/derive"
-	"github.com/Zenoglyphs-VM/zvm-core/devnet"
 	"github.com/Zenoglyphs-VM/zvm-core/rollup"
 	"github.com/Zenoglyphs-VM/zvm-core/znn"
 	"github.com/ethereum/go-ethereum/common"
@@ -25,24 +25,43 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 )
 
-// Only this owned loopback fixture accepts a publication. Original recovery
-// fixtures and their zero-write oracles remain unchanged. The new block is
-// authored by the real production CLI using the public development NoM key.
+const operatorFixtureBasePlasma = 173_001
+
+// This owned loopback fixture verifies publications signed by the production
+// CLI with a freshly generated key from an owner-only signer file.
 type durablePublicationFixture struct {
 	base                               *recoveryProcessFixture
 	server                             *httptest.Server
 	mode                               string
+	signerFile                         string
+	publicKey                          ed25519.PublicKey
 	higher                             []byte
 	mu                                 sync.Mutex
 	blocks                             []*znn.AccountBlock
 	attempts, verified                 int
+	plasmaQuotes                       int
+	quotedData                         []byte
 	entered, release, finished         chan struct{}
 	enterOnce, releaseOnce, finishOnce sync.Once
 }
 
 func newDurablePublicationFixture(t *testing.T, mode string) *durablePublicationFixture {
 	t.Helper()
-	base := newRecoveryProcessFixture(t, "volatile")
+	public, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := private.Seed()
+	encodedSeed := hex.AppendEncode(nil, seed)
+	clear(seed)
+	clear(private)
+	signerFile := filepath.Join(t.TempDir(), "signers")
+	err = os.WriteFile(signerFile, encodedSeed, 0400)
+	clear(encodedSeed)
+	if err != nil {
+		t.Fatal("could not provision the synthetic signer file")
+	}
+	base := newRecoveryProcessFixtureForAccount(t, "volatile", znn.PubKeyToAddress(public))
 	key, err := crypto.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
@@ -66,7 +85,7 @@ func newDurablePublicationFixture(t *testing.T, mode string) *durablePublication
 		t.Fatal(err)
 	}
 	base.hash = tx.Hash()
-	f := &durablePublicationFixture{base: base, mode: mode, higher: sign(5), blocks: append([]*znn.AccountBlock(nil), base.blocks...),
+	f := &durablePublicationFixture{base: base, mode: mode, signerFile: signerFile, publicKey: public, higher: sign(5), blocks: append([]*znn.AccountBlock(nil), base.blocks...),
 		entered: make(chan struct{}), release: make(chan struct{}), finished: make(chan struct{})}
 	f.server = httptest.NewServer(http.HandlerFunc(f.nom))
 	t.Cleanup(func() { f.releaseOnce.Do(func() { close(f.release) }); f.server.Close() })
@@ -86,18 +105,32 @@ func (f *durablePublicationFixture) nom(w http.ResponseWriter, request *http.Req
 	}
 	var result any
 	switch in.Method {
+	case "embedded.plasma.getRequiredPoWForAccountBlock":
+		var quote znn.RequiredPoWParam
+		if len(in.Params) != 1 || json.Unmarshal(in.Params[0], &quote) != nil ||
+			quote.Address != znn.PubKeyToAddress(f.publicKey) || quote.BlockType != znn.BlockTypeUserSend ||
+			quote.ToAddress != rollup.Inbox || len(quote.Data) == 0 {
+			f.base.t.Error("unexpected operator plasma quote")
+			return
+		}
+		f.mu.Lock()
+		f.plasmaQuotes++
+		f.quotedData = quote.Data
+		f.mu.Unlock()
+		result = znn.RequiredPoW{AvailablePlasma: 105_000_000, BasePlasma: operatorFixtureBasePlasma}
 	case "ledger.publishRawTransaction":
 		f.mu.Lock()
 		f.attempts++
 		var block znn.AccountBlock
 		valid := len(in.Params) == 1 && json.Unmarshal(in.Params[0], &block) == nil
 		last := f.blocks[len(f.blocks)-1]
-		public := devnet.Key(202).Public
 		valid = valid && block.Version == 1 && block.ChainIdentifier == 69 && block.BlockType == znn.BlockTypeUserSend &&
 			block.Address == last.Address && block.ToAddress == rollup.Inbox && block.Height == last.Height+1 && block.PreviousHash == last.Hash &&
 			block.MomentumAcknowledged.Height == 10 && block.Amount != nil && block.AmountBig().Sign() == 0 &&
 			block.TokenStandard == znn.ZeroTokenStandard && len(block.DescendantBlocks) == 0 &&
-			bytes.Equal(block.PublicKey, public) && block.ComputeHash() == block.Hash && ed25519.Verify(public, block.Hash[:], block.Signature)
+			block.BasePlasma == operatorFixtureBasePlasma && block.UsedPlasma == operatorFixtureBasePlasma &&
+			f.plasmaQuotes == 1 && bytes.Equal(f.quotedData, block.Data) &&
+			bytes.Equal(block.PublicKey, f.publicKey) && block.ComputeHash() == block.Hash && ed25519.Verify(f.publicKey, block.Hash[:], block.Signature)
 		if valid {
 			valid = len(block.Data) > 1 && block.Data[0] == derive.MsgBatch
 			if valid {
@@ -170,7 +203,7 @@ func (f *durablePublicationFixture) nom(w http.ResponseWriter, request *http.Req
 }
 
 func (f *durablePublicationFixture) start(binary, directory string) *recoveryOwnedProcess {
-	return f.base.startWithRecoveryFlags(binary, "65536", "-l1", f.server.URL, "-max-wait", "1ms", "-admission-store", directory)
+	return f.base.startWithSigners(binary, "65536", []string{"-signer-file", f.signerFile}, "-l1", f.server.URL, "-max-wait", "1ms", "-admission-store", directory)
 }
 
 func durablePublicationReplacementRefused(t *testing.T, p *recoveryOwnedProcess, raw []byte) {
@@ -266,13 +299,13 @@ func TestDurablePublicationCLIProcesses(t *testing.T) {
 				durableCLIStoredWire(t, directory, f.base.hash, original, 2)
 			}
 			f.mu.Lock()
-			attempts, verified, blocks := f.attempts, f.verified, len(f.blocks)
+			attempts, verified, blocks, quotes := f.attempts, f.verified, len(f.blocks), f.plasmaQuotes
 			f.mu.Unlock()
 			wantBlocks := 131
 			if mode == "unaccepted" {
 				wantBlocks = 130
 			}
-			if attempts != 1 || verified != 1 || blocks != wantBlocks || f.base.writes.Load() != 0 || f.base.pages.Load() != 6 || !bytes.Equal(original, f.base.raw) {
+			if attempts != 1 || verified != 1 || quotes != 1 || blocks != wantBlocks || f.base.writes.Load() != 0 || f.base.pages.Load() != 6 || !bytes.Equal(original, f.base.raw) {
 				t.Fatal("publication restart repeated a write or lost complete exact-byte history")
 			}
 			forcedStops := 2
@@ -281,6 +314,7 @@ func TestDurablePublicationCLIProcesses(t *testing.T) {
 			}
 			record := map[string]any{"case": mode, "process_lifetimes": 2, "processes_joined": 2, "forced_stops": forcedStops,
 				"controlled_NoM_write_RPCs": 1, "verified_signed_publications": 1, "retained_account_blocks": wantBlocks, "complete_recovery_pages": 6,
+				"signer_source": "owner-only synthetic file", "verified_plasma_quotes": quotes,
 				"actual_retained_signed_bytes_equal": true, "original_hash_preserved": true, "blind_republication": false,
 				"unresolved_restart_refused": mode == "unaccepted", "posted_restored": mode != "unaccepted", "concurrent_replacement_refused": mode != "acknowledged"}
 			raw, err := json.Marshal(record)

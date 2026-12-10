@@ -52,6 +52,11 @@ type recoveryProcessFixture struct {
 
 func newRecoveryProcessFixture(t *testing.T, mode string) *recoveryProcessFixture {
 	t.Helper()
+	return newRecoveryProcessFixtureForAccount(t, mode, devnet.Key(202).Address)
+}
+
+func newRecoveryProcessFixtureForAccount(t *testing.T, mode string, address znn.Address) *recoveryProcessFixture {
+	t.Helper()
 	f := &recoveryProcessFixture{t: t, mode: mode, header: &types.Header{Difficulty: big.NewInt(0), Number: big.NewInt(100), BaseFee: big.NewInt(1), GasLimit: 30_000_000}, pageEntered: make(chan struct{}), releasePage: make(chan struct{})}
 	key, err := crypto.GenerateKey()
 	if err != nil {
@@ -78,7 +83,6 @@ func newRecoveryProcessFixture(t *testing.T, mode string) *recoveryProcessFixtur
 	if err != nil {
 		t.Fatal(err)
 	}
-	address := znn.NewAccount(devnet.Key(202), nil, 69).Address()
 	var previous znn.Hash
 	for height := uint64(1); height <= 130; height++ {
 		block := &znn.AccountBlock{Version: 1, ChainIdentifier: 69, BlockType: znn.BlockTypeUserSend, Address: address, ToAddress: address, Height: height, PreviousHash: previous}
@@ -235,6 +239,11 @@ func (f *recoveryProcessFixture) start(binary string, blocks string, extra ...st
 
 func (f *recoveryProcessFixture) startWithRecoveryFlags(binary string, blocks string, recoveryArgs ...string) *recoveryOwnedProcess {
 	f.t.Helper()
+	return f.startWithSigners(binary, blocks, []string{"-devnet-signers", "-accounts", "1", "-first-index", "202"}, recoveryArgs...)
+}
+
+func (f *recoveryProcessFixture) startWithSigners(binary, blocks string, signerArgs []string, recoveryArgs ...string) *recoveryOwnedProcess {
+	f.t.Helper()
 	dir := f.t.TempDir()
 	cfg := &rollup.Config{L1ChainID: 69, L2ChainID: recoveryProcessChain, L1StartHeight: 1, Inbox: rollup.Inbox, GasLimit: 30_000_000, MaxTxGas: 30_000_000, MaxAssembledBytes: 1 << 20, MaxBatchBytes: 4 << 20}
 	encoded, err := json.Marshal(cfg)
@@ -254,7 +263,8 @@ func (f *recoveryProcessFixture) startWithRecoveryFlags(binary string, blocks st
 		f.t.Fatal(err)
 	}
 	p := &recoveryOwnedProcess{done: make(chan error, 1), output: &recoveryCappedOutput{}, url: "http://" + listen}
-	p.command = exec.Command(binary, "relayer", "-config", config, "-l1", f.l1.URL, "-eth", f.eth.URL, "-listen", listen, "-accounts", "1", "-first-index", "202", "-footprint=false", "-max-wait", "1h", "-recovery-timeout", "5s", "-recovery-max-blocks", blocks)
+	p.command = exec.Command(binary, "relayer", "-config", config, "-l1", f.l1.URL, "-eth", f.eth.URL, "-listen", listen, "-footprint=false", "-max-wait", "1h", "-recovery-timeout", "5s", "-recovery-max-blocks", blocks)
+	p.command.Args = append(p.command.Args, signerArgs...)
 	p.command.Args = append(p.command.Args, recoveryArgs...)
 	p.command.Env = []string{"PATH=" + os.Getenv("PATH"), "LANG=C", "TZ=UTC", "GORACE=halt_on_error=1"}
 	if limit := os.Getenv("ZVM_RELAYER_PROFILE_GOMEMLIMIT"); limit != "" {
