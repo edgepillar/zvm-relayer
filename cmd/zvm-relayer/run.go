@@ -27,7 +27,7 @@ func init() {
 	register("relayer", "the batch lane: take signed EVM transactions and post them to NoM", runRelayer)
 }
 
-func runRelayer(args []string) error {
+func runRelayer(args []string) (result error) {
 	fs := flag.NewFlagSet("relayer", flag.ExitOnError)
 	configPath := fs.String("config", "/config/rollup.json", "rollup config")
 	l1URL := fs.String("l1", "http://l1-rpc:35997", "NoM node JSON-RPC")
@@ -136,7 +136,11 @@ func runRelayer(args []string) error {
 		if err != nil {
 			return err
 		}
-		defer rc.AdmissionStore.Close()
+		defer func() {
+			if err := rc.AdmissionStore.Close(); err != nil {
+				result = errors.Join(result, fmt.Errorf("close Relayer admission store: %w", err))
+			}
+		}()
 	}
 	r := relayer.New(rc)
 
