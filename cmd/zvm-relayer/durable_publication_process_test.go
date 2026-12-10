@@ -226,15 +226,21 @@ func durablePublicationReplacementRefused(t *testing.T, p *recoveryOwnedProcess,
 
 func durablePublicationWaitPosted(t *testing.T, p *recoveryOwnedProcess) {
 	t.Helper()
+	waitForDurablePublication(t, p.url)
+}
+
+func waitForDurablePublication(t *testing.T, url string) recoveryStatus {
+	t.Helper()
 	deadline := time.Now().Add(6 * time.Second)
 	for time.Now().Before(deadline) {
-		status := recoveryProcessSnapshot(t, p)
+		status := readRecoveryStatus(t, url)
 		if status.Ready && status.AdmissionDurable && status.AdmissionMode == "local-sync" && status.Queued == 0 && status.PostedPending == 1 {
-			return
+			return status
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("actual acknowledged publication did not reach posted state")
+	return recoveryStatus{}
 }
 
 func TestDurablePublicationCLIProcesses(t *testing.T) {

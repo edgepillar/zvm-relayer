@@ -75,6 +75,30 @@ jobs:
           ZVM_RELAYER_PROFILE_GOMEMLIMIT: 128MiB
         run: go test -race -json -count=1 -timeout=3m -run '^Test(RecoveryCLIProcesses|DurableAdmissionCLIProcesses|DurablePublicationCLIProcesses|CanonicalRecoveryCLIProcesses|AdmissionResourceCLI|BoundedDurableAdmissionCLI)$' ./cmd/zvm-relayer
 
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+      - name: Build the exact Relayer image
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C zvm-core rev-parse HEAD)" = "$(git rev-parse HEAD:zvm-core)"
+          test -z "$(git status --porcelain)"
+          timeout 600s docker build --progress=plain --tag zvm-relayer:ci .
+          docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} {{.Config.User}}' zvm-relayer:ci
+          docker run --rm --network none --read-only --cap-drop ALL --entrypoint apk zvm-relayer:ci info -v ca-certificates wget
+      - name: Verify operator signing and volume recovery as the default image user
+        env:
+          ZVM_RELAYER_CONTAINER_IMAGE: zvm-relayer:ci
+        run: go test -v -count=1 -timeout=2m -run '^TestNonRootRelayerContainer$' ./cmd/zvm-relayer
+
   node-routing:
     runs-on: ubuntu-latest
     timeout-minutes: 15

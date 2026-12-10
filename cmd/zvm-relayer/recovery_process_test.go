@@ -242,18 +242,24 @@ func (f *recoveryProcessFixture) startWithRecoveryFlags(binary string, blocks st
 	return f.startWithSigners(binary, blocks, []string{"-devnet-signers", "-accounts", "1", "-first-index", "202"}, recoveryArgs...)
 }
 
-func (f *recoveryProcessFixture) startWithSigners(binary, blocks string, signerArgs []string, recoveryArgs ...string) *recoveryOwnedProcess {
-	f.t.Helper()
-	dir := f.t.TempDir()
+func writeRecoveryConfig(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
 	cfg := &rollup.Config{L1ChainID: 69, L2ChainID: recoveryProcessChain, L1StartHeight: 1, Inbox: rollup.Inbox, GasLimit: 30_000_000, MaxTxGas: 30_000_000, MaxAssembledBytes: 1 << 20, MaxBatchBytes: 4 << 20}
 	encoded, err := json.Marshal(cfg)
 	if err != nil {
-		f.t.Fatal(err)
+		t.Fatal(err)
 	}
 	config := filepath.Join(dir, "rollup.json")
 	if err = os.WriteFile(config, encoded, 0600); err != nil {
-		f.t.Fatal(err)
+		t.Fatal(err)
 	}
+	return config
+}
+
+func (f *recoveryProcessFixture) startWithSigners(binary, blocks string, signerArgs []string, recoveryArgs ...string) *recoveryOwnedProcess {
+	f.t.Helper()
+	config := writeRecoveryConfig(f.t)
 	reserved, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		f.t.Fatal(err)
@@ -334,21 +340,27 @@ func recoveryHTTPStatus(t *testing.T, url string, want int) {
 	t.Fatalf("expected HTTP status %d was not observed", want)
 }
 
-func recoveryProcessSnapshot(t *testing.T, p *recoveryOwnedProcess) struct {
+type recoveryStatus struct {
 	Ready                         bool
 	RecoveryStatus, AdmissionMode string
 	AdmissionDurable              bool
 	Queued, PostedPending         int
-} {
-	t.Helper()
-	var out struct {
-		Ready                         bool
-		RecoveryStatus, AdmissionMode string
-		AdmissionDurable              bool
-		Queued, PostedPending         int
+	AdmissionStorage              struct {
+		RetainedRecords, RetainedRawBytes int
+		Healthy                           bool
 	}
+}
+
+func recoveryProcessSnapshot(t *testing.T, p *recoveryOwnedProcess) recoveryStatus {
+	t.Helper()
+	return readRecoveryStatus(t, p.url)
+}
+
+func readRecoveryStatus(t *testing.T, url string) recoveryStatus {
+	t.Helper()
+	var out recoveryStatus
 	client := &http.Client{Timeout: time.Second}
-	response, err := client.Get(p.url + "/status")
+	response, err := client.Get(url + "/status")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,10 +373,15 @@ func recoveryProcessSnapshot(t *testing.T, p *recoveryOwnedProcess) struct {
 
 func recoveryProcessSubmit(t *testing.T, p *recoveryOwnedProcess, raw []byte) common.Hash {
 	t.Helper()
+	return submitRecoveryTransaction(t, p.url, raw)
+}
+
+func submitRecoveryTransaction(t *testing.T, url string, raw []byte) common.Hash {
+	t.Helper()
 	encoded, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "eth_sendRawTransaction", "params": []string{hexutil.Encode(raw)}})
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, p.url, bytes.NewReader(encoded))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(encoded))
 	if err != nil {
 		t.Fatal(err)
 	}

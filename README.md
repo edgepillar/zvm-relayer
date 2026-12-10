@@ -31,6 +31,14 @@ line, in the order the relayer should use the accounts. Mount the file
 read-only with owner-only permissions such as mode `0400`. Each account needs
 sufficient plasma on the target network.
 
+The container runs as UID and GID `10001`. Provision its signer file for
+that user and mount it read-only. For local synchronous admission, mount a
+dedicated volume at `/relayer-data` and set
+`-admission-store=/relayer-data/admissions`. Docker can populate a new empty
+volume with the image's service-owned directory. Existing volumes or bind
+mounts must already be accessible to the service user. Review ownership and
+backup before using a store created under a different identity.
+
 `-accounts` and `-first-index` select the local fixture roster. The file
 defines the operator roster. Both modes allow up to 128 accounts.
 `-max-wait` trades latency for plasma, and
