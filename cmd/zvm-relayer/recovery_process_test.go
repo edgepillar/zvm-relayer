@@ -59,8 +59,11 @@ func newRecoveryProcessFixture(t *testing.T, mode string) *recoveryProcessFixtur
 	}
 	to := common.Address{7}
 	nonce := uint64(0)
-	if mode == "volatile" {
+	switch mode {
+	case "volatile":
 		nonce = 9
+	case "nonce-routing":
+		nonce = 1
 	}
 	tx, err := types.SignNewTx(key, types.LatestSignerForChainID(big.NewInt(recoveryProcessChain)), &types.DynamicFeeTx{ChainID: big.NewInt(recoveryProcessChain), Nonce: nonce, Gas: 21000, GasFeeCap: big.NewInt(2), GasTipCap: big.NewInt(1), To: &to, Value: big.NewInt(1)})
 	if err != nil {
@@ -169,6 +172,9 @@ func (f *recoveryProcessFixture) executionReply(in recoveryProcessRequest) map[s
 		}
 	case "eth_getTransactionCount":
 		result = "0x0"
+		if f.mode == "nonce-routing" && len(in.Params) == 2 && string(in.Params[1]) != `"0x2"` {
+			result = "0x1"
+		}
 	case "eth_getBalance":
 		result = (*hexutil.Big)(new(big.Int).Exp(big.NewInt(10), big.NewInt(30), nil))
 	default:

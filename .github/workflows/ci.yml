@@ -13,11 +13,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           submodules: true
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
 
@@ -37,8 +38,9 @@ jobs:
       GOMAXPROCS: '2'
       GOMEMLIMIT: 512MiB
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
           submodules: true
       - name: Scope Git access to the exact container checkout
         run: |
@@ -71,3 +73,30 @@ jobs:
           ZVM_RELAYER_RECOVERY_BINARY: ${{ runner.temp }}/zvm-relayer-recovery
           ZVM_RELAYER_PROFILE_GOMEMLIMIT: 128MiB
         run: go test -race -json -count=1 -timeout=3m -run '^Test(RecoveryCLIProcesses|DurableAdmissionCLIProcesses|DurablePublicationCLIProcesses|CanonicalRecoveryCLIProcesses|AdmissionResourceCLI|BoundedDurableAdmissionCLI)$' ./cmd/zvm-relayer
+
+  node-routing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          repository: edgepillar/zvm-node
+          ref: 8449449e8176b267824af8421e703fd96878f1d3
+          path: .ci/node
+          submodules: true
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: .ci/node/go.mod
+      - name: Verify exact Node and Core sources
+        run: |
+          test "$(git -C .ci/node rev-parse HEAD)" = 8449449e8176b267824af8421e703fd96878f1d3
+          test "$(git -C .ci/node/zvm-core rev-parse HEAD)" = 347e1e8ecc3e626939fc40ea233f3b080255981b
+      - name: Install the declared CI-only consumer test overlay
+        run: cp integration/node_nonce_test.go.txt .ci/node/api/r03_nonce_consumer_test.go
+      - name: Qualify pinned production Node nonce routing
+        working-directory: .ci/node
+        run: go test -race -json -count=1 -timeout=3m -run '^TestHistoricalNonceRouting$' ./api

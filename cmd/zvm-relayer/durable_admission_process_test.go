@@ -5,11 +5,16 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/syndtr/goleveldb/leveldb"
 	"github.com/syndtr/goleveldb/leveldb/opt"
 )
@@ -49,6 +54,33 @@ func durableCLIStoredWire(t *testing.T, directory string, hash common.Hash, expe
 	h.Write(value[:len(value)-sha256.Size])
 	if !bytes.Equal(h.Sum(nil), value[len(value)-sha256.Size:]) {
 		t.Fatal("actual retained record checksum refused")
+	}
+}
+
+func recoveryProcessNonce(t *testing.T, p *recoveryOwnedProcess, sender common.Address, selector, want string) {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "eth_getTransactionCount",
+		"params": []string{sender.Hex(), selector},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Timeout: time.Second}
+	response, err := client.Post(p.url, "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var reply struct {
+		Result string          `json:"result"`
+		Error  json.RawMessage `json:"error"`
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, 8192)).Decode(&reply); err != nil {
+		t.Fatalf("nonce response for %s could not be decoded: %v", selector, err)
+	}
+	if response.StatusCode != http.StatusOK || len(reply.Error) != 0 || reply.Result != want {
+		t.Fatalf("nonce for %s was %q with HTTP %d, want %s", selector, reply.Result, response.StatusCode, want)
 	}
 }
 
@@ -100,6 +132,33 @@ func TestDurableAdmissionCLIProcesses(t *testing.T) {
 			t.Fatal("posted store recovery skipped history or published again")
 		}
 		t.Log(`DURABLE-ADMISSION-CLI {"case":"posted_hash_kernel_kill","process_lifetimes":2,"forced_stops":2,"processes_joined":2,"complete_account_blocks":130,"batch_height":2,"original_hash_acknowledged_twice":true,"actual_retained_signed_bytes_equal":true,"posted_restored":true,"write_RPCs":0}`)
+	})
+	t.Run("nonce_queries_use_distinct_state_across_recovery", func(t *testing.T) {
+		f := newRecoveryProcessFixture(t, "nonce-routing")
+		var tx types.Transaction
+		if err := tx.UnmarshalBinary(f.raw); err != nil {
+			t.Fatal(err)
+		}
+		sender, err := types.Sender(types.LatestSignerForChainID(tx.ChainId()), &tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		directory := filepath.Join(t.TempDir(), "admissions")
+		for range 2 {
+			p := f.startWithRecoveryFlags(binary, "65536", "-admission-store", directory)
+			recoveryHTTPStatus(t, p.url+"/health", 200)
+			if snapshot := recoveryProcessSnapshot(t, p); !snapshot.AdmissionDurable || snapshot.PostedPending != 1 {
+				t.Fatal("nonce check requires the recovered posted transaction")
+			}
+			recoveryProcessNonce(t, p, sender, "0x2", "0x0")
+			recoveryProcessNonce(t, p, sender, "latest", "0x1")
+			recoveryProcessNonce(t, p, sender, "pending", "0x2")
+			p.kill(t)
+			durableCLIStoredWire(t, directory, f.hash, f.raw, 2)
+		}
+		if f.writes.Load() != 0 || f.pages.Load() != 6 {
+			t.Fatal("nonce reads caused a publication or bypassed complete recovery")
+		}
 	})
 	t.Run("second_production_writer_is_refused", func(t *testing.T) {
 		f := newRecoveryProcessFixture(t, "volatile")

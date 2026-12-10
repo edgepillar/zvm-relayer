@@ -200,3 +200,20 @@ relax its finite retained-record/raw-byte capacity. Logical active admission
 limits, physical database size, RSS and accepted operator capacity remain
 different measurements. The combined source requires fresh native/race and
 actual executable qualification; neither standalone Draft qualifies it.
+
+## Historical nonce queries
+
+`eth_getTransactionCount` requires an address and block selector. Only `pending`
+adds the relayer queue's accounting. Named historical states and canonical hex
+block numbers within the supported uint64 range are forwarded to the execution
+client. [EIP-1898](https://eips.ethereum.org/EIPS/eip-1898) objects name exactly one
+`blockNumber` or 32-byte `blockHash`; a hash may carry a boolean
+`requireCanonical`. The original selector and canonicality choice are preserved.
+Malformed selectors fail explicitly. Missing-state, noncanonical-state and
+unsupported-method errors retain the execution client's error codes; a failed
+historical query is never retried against `latest`.
+
+The Linux process job checks historical, latest and pending queries against the
+same recovered Relayer after reopening its synchronous admission store. The
+Node routing job runs the declared test overlay against the source shared by
+the combined Node candidate and checks the same selector routing contract.
